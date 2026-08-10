@@ -69,9 +69,13 @@ def _eval(code, view=None, on_main=False):
     return json.loads(_root().eval_json(code, view, on_main))
 
 
-def _exec(code, view=None):
-    """Run server-side statements (escape hatch), return truncated output."""
-    out = str(_root().execute(code, view))
+def _exec(code, view=None, on_main=True):
+    """Run server-side statements (escape hatch), return truncated output.
+
+    ``on_main=False`` for code that must block on analysis:
+    ``update_analysis_and_wait()`` is a silent no-op on the UI thread.
+    """
+    out = str(_root().execute(code, view, on_main))
     if len(out) > MAX_OUTPUT:
         out = out[:MAX_OUTPUT] + "\n... [truncated]"
     return out
@@ -140,7 +144,9 @@ def search_functions_by_name(
 ) -> list:
     """List functions whose name contains `query` (case-insensitive)."""
     return _eval(
-        f"[f.name for f in bv.functions if {query!r}.lower() in f.name.lower()]"
+        "[{'name': f.name, 'address': hex(f.start),"
+        " 'raw_name': f.symbol.raw_name if f.symbol else f.name}"
+        f" for f in bv.functions if {query!r}.lower() in f.name.lower()]"
         f"[{offset}:{offset + limit}]",
         view,
     )
@@ -244,6 +250,7 @@ def decompile_function(name: str, view: str | None = None) -> str:
         "f.analysis_skipped = False; bv.update_analysis_and_wait()\n"
         "print('\\n'.join(f'{i.address:08x}  {i}' for i in f.hlil.instructions))",
         view,
+        on_main=False,
     )
 
 
@@ -260,6 +267,7 @@ def get_il(
         f"il = il.ssa_form if {ssa} and getattr(il, 'ssa_form', None) else il\n"
         "print('\\n'.join(f'{i.address:08x}  {i}' for i in il.instructions))",
         view,
+        on_main=False,
     )
 
 
@@ -304,6 +312,25 @@ def rename_data(address: str, new_name: str, view: str | None = None) -> str:
         f" {_addr(address)}, {new_name!r}))\n"
         f"print('ok')",
         view,
+    )
+
+
+@mcp.tool()
+def set_data_type(address: str, type: str, view: str | None = None) -> str:
+    """Define (or retype) a data variable at an address.
+
+    `type` is a C type string: a builtin ('uint32_t', 'char[16]'), a
+    previously defined type name, or a pointer to either. Returns the
+    applied type and size.
+    """
+    return _exec(
+        f"_t = bv.parse_type_string({type!r})[0]\n"
+        f"with bv.undoable_transaction():\n"
+        f"    bv.define_user_data_var({_addr(address)}, _t)\n"
+        f"_v = bv.get_data_var_at({_addr(address)})\n"
+        "print(f'{_v.type} at {_v.address:#x} (size {_v.type.width})')",
+        view,
+        on_main=False,
     )
 
 
@@ -356,19 +383,113 @@ def patch_bytes(address: str, hex_data: str, view: str | None = None) -> str:
     )
 
 
+@mcp.tool()
+def list_types(
+    filter: str = "", offset: int = 0, limit: int = 100, view: str | None = None
+) -> list:
+    """List defined types (structs, enums, typedefs) with kind and size.
+
+    `filter` is a case-insensitive substring match on the type name; empty
+    lists everything. User-defined types sort first.
+    """
+    return _eval(
+        "sorted([{'name': str(n), 'kind': str(t.type_class.name),"
+        " 'size': t.width, 'user': any(str(n) == str(u) for u in bv.type_names)}"
+        " for n, t in bv.types.items()"
+        f" if {filter!r}.lower() in str(n).lower()],"
+        " key=lambda d: d['name'])"
+        f"[{offset}:{offset + limit}]",
+        view,
+    )
+
+
+@mcp.tool()
+def get_type(name: str, view: str | None = None) -> str:
+    """Dump a type's full definition (struct members with offsets, enum values)."""
+    return _exec(
+        f"_t = bv.get_type_by_name({name!r})\n"
+        f"if _t is None: raise ValueError('type not found: ' + {name!r})\n"
+        "if callable(getattr(_t, 'target', None)):\n"
+        "    _t = _t.target(bv) or _t\n"
+        "_members = getattr(_t, 'members', None)\n"
+        "if _members:\n"
+        f"    print(f'{{_t}} {name} {{{{  // size {{_t.width}}')\n"
+        "    for m in _members:\n"
+        "        if hasattr(m, 'offset'):\n"
+        "            print(f'  /* {m.offset:#06x} */ {m.type} {m.name};')\n"
+        "        else:\n"
+        "            print(f'  {m.name} = {m.value:#x},')\n"
+        "    print('}')\n"
+        "else:\n"
+        f"    print(f'typedef {{_t}} {name};  // size {{_t.width}}')",
+        view,
+    )
+
+
+@mcp.tool()
+def define_types(c_source: str, view: str | None = None) -> str:
+    """Define types in the binary from C source (structs, enums, typedefs).
+
+    Parses `c_source` with the view's platform parser and registers every type
+    it declares. Returns the defined names with their sizes. Runs off the UI
+    thread so the analysis update is awaited and later reads see the new types.
+    Note: firmware built with -fshort-enums packs enums to 1 byte; declare such
+    fields as uint8_t rather than an enum type.
+    """
+    return _exec(
+        f"_types = bv.platform.parse_types_from_source({c_source!r})\n"
+        "with bv.undoable_transaction():\n"
+        "    for _n, _t in _types.types.items():\n"
+        "        bv.define_user_type(_n, _t)\n"
+        "bv.update_analysis_and_wait()\n"
+        "for _n, _t in _types.types.items():\n"
+        "    print(f'{_n}: {_t} (size {_t.width})')",
+        view,
+        on_main=False,
+    )
+
+
+@mcp.tool()
+def set_function_signature(
+    name_or_address: str, signature: str, view: str | None = None
+) -> str:
+    """Set a function's type from a C prototype, e.g. 'int name(void* ctx, uint16_t flags)'.
+
+    Waits for reanalysis and returns the applied signature, so the result
+    reflects what the decompiler will actually show.
+    """
+    return _exec(
+        f"f = _resolve({name_or_address!r})\n"
+        f"_t = bv.parse_type_string({signature!r})[0]\n"
+        "# parse_type_string bakes in an explicit cdecl convention, which the\n"
+        "# renderer then prints as __convention(\"cdecl\"); rebuild without it so\n"
+        "# the platform default applies and the signature displays clean.\n"
+        "_t = bn.Type.function(_t.return_value, list(_t.parameters), None,\n"
+        "                      _t.has_variable_arguments)\n"
+        "with bv.undoable_transaction():\n"
+        "    f.type = _t\n"
+        "f.reanalyze(); bv.update_analysis_and_wait()\n"
+        "print(bv.get_functions_at(f.start)[0].type)",
+        view,
+        on_main=False,
+    )
+
+
 # --------------------------------------------------------------------------
 # escape hatch
 # --------------------------------------------------------------------------
 @mcp.tool()
-def run_python(code: str, view: str | None = None) -> str:
+def run_python(code: str, view: str | None = None, on_main: bool = True) -> str:
     """Execute arbitrary Python inside Binary Ninja and return captured output.
 
     `bv` is bound to the given view (or the focused tab). `bn` is the
     binaryninja module. `_resolve(name_or_addr)` returns a function. The
     namespace persists across calls. A bare expression returns its repr; use
-    print() otherwise. Runs on the UI thread so edits stay undoable.
+    print() otherwise. Runs on the UI thread by default; pass `on_main=False`
+    if your code calls `update_analysis_and_wait` — it is a silent no-op on
+    the UI thread, so waits only work off-main.
     """
-    return _exec(code, view)
+    return _exec(code, view, on_main)
 
 
 @mcp.tool()
