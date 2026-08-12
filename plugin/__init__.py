@@ -5,6 +5,12 @@ of main-thread-safe helpers to discover open views, a value-returning
 `eval_json` for bulk reads, and a persistent-namespace `execute` escape hatch,
 so callers never have to add endpoints case-by-case.
 
+Calls that omit ``view`` target the only open view; with several open, every
+call must name its target (an exact filename or unique substring). There is
+no server-side "current view", and GUI focus is deliberately never consulted:
+nothing outside a call itself can decide — or silently change — what it
+targets.
+
 The MCP bridge (see ``mcp_bridge.py``) rides this server; you can also connect
 to it directly from a REPL::
 
@@ -76,20 +82,17 @@ def _collect_views():
     return views
 
 
-def _current_view():
-    """Return the BinaryView of the focused tab, or None (main thread)."""
-    try:
-        from binaryninjaui import UIContext
-    except ImportError:
-        return None
-    # activeContext() can be None when the window lacks focus; fall back to the
-    # first open context.
-    ctx = UIContext.activeContext()
-    if ctx is None:
-        contexts = UIContext.allContexts()
-        ctx = contexts[0] if contexts else None
-    frame = ctx.getCurrentViewFrame() if ctx else None
-    return frame.getCurrentBinaryView() if frame else None
+def _match_view_name(name, views):
+    """Exact filename, else unique substring; raise if absent or ambiguous."""
+    name = str(name)
+    if name in views:
+        return name
+    matches = [n for n in views if name in n]
+    if len(matches) != 1:
+        raise ValueError(
+            f"no unique view matching {name!r}; open views: {sorted(views)}"
+        )
+    return matches[0]
 
 
 # Seeded into every session namespace. `_resolve` reads `bv` from its own
@@ -130,14 +133,29 @@ class BinjaService(rpyc.Service if rpyc else object):
     def exposed_list_views(self):
         return sorted(_on_main(_collect_views).keys())
 
-    def exposed_get_view(self, name=None):
-        """Return a BinaryView netref: named tab, or the focused one."""
+    def _resolve_view(self, name=None):
+        """Map an optional view name to a BinaryView, or raise a clear error.
+
+        Resolution: explicit name (exact or unique substring) -> the only
+        open view. Several views and no name is an error, not a guess: there
+        is no server-side "current view", so nothing outside the call itself
+        can decide — or silently change — what it targets.
+        """
+        views = _on_main(_collect_views)
         if name:
-            return _on_main(_collect_views).get(name)
-        return _on_main(_current_view)
+            return views[_match_view_name(name, views)]
+        if len(views) == 1:
+            return next(iter(views.values()))
+        if not views:
+            raise ValueError("no views open in Binary Ninja")
+        raise ValueError(f"several views open; pass view=, one of: {sorted(views)}")
+
+    def exposed_get_view(self, name=None):
+        """Return a BinaryView netref: named view, or the only open one."""
+        return self._resolve_view(name)
 
     def _bind_bv(self, view):
-        bv = _on_main(_collect_views).get(view) if view else _on_main(_current_view)
+        bv = self._resolve_view(view)
         self._ns["bv"] = bv
         return bv
 
@@ -161,7 +179,7 @@ class BinjaService(rpyc.Service if rpyc else object):
     def exposed_execute(self, code, view=None, on_main=True):
         """Execute arbitrary ``code`` in the persistent namespace.
 
-        ``bv`` is bound to the requested view (or focused tab) for the call.
+        ``bv`` is bound to the requested view (or the only open one) for the call.
         Returns captured stdout/stderr plus the repr of the last expression's
         value. Runs on the main thread by default so UI touches are safe and
         edits stay ordered with the user's own; the caller truncates output.

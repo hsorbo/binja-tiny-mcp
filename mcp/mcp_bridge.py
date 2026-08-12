@@ -1,14 +1,20 @@
 """MCP bridge for the Binary Ninja rpyc server.
 
-FastMCP (stdio) server that forwards to the in-Binja rpyc service. Three access
+FastMCP (stdio) server that forwards to the in-Binja rpyc service. Access
 modes, per what each tool needs:
 
-* shallow view ops (rename, comment, patch, function lookup) -> direct proxy
-  calls on a live BinaryView netref; a couple of round trips, nothing to define.
 * bulk sweeps (list/search over the whole binary) -> a one-line expression run
   server-side via ``eval_json`` so the loop stays in-process and only the
   result crosses the wire.
+* view ops (rename, comment, patch, decompile) -> server-side statements via
+  ``execute``, mutations wrapped in an undoable transaction.
 * anything else -> the ``run_python`` / ``run_script`` escape hatch.
+
+Tools that omit ``view`` target the only open view; with several open, every
+call must pass ``view`` (an exact filename or unique substring). There is no
+server-side "current view" and the GUI's focused tab is never consulted, so
+nothing outside a call — the user changing tabs, another client — can
+retarget it.
 
 Register with an MCP client, e.g. Claude Desktop::
 
@@ -54,16 +60,6 @@ def _root():
         return _conn.root
 
 
-def _bv(view=None):
-    bv = _root().get_view(view)
-    if bv is None:
-        raise RuntimeError(
-            "No BinaryView available. Open a file in Binary Ninja, or pass an "
-            "explicit `view` from list_views()."
-        )
-    return bv
-
-
 def _eval(code, view=None, on_main=False):
     """Run a server-side expression, return the parsed JSON result."""
     return json.loads(_root().eval_json(code, view, on_main))
@@ -91,13 +87,14 @@ def _addr(text):
 # views / status
 # --------------------------------------------------------------------------
 @mcp.tool()
-def list_views() -> list[dict]:
-    """List open BinaryViews: filename plus which one is currently focused."""
-    root = _root()
-    names = list(root.list_views())
-    active = root.get_view()
-    active_name = active.file.filename if active is not None else None
-    return [{"filename": n, "active": n == active_name} for n in names]
+def list_views() -> list[str]:
+    """List open BinaryView filenames.
+
+    With one view open, tools target it automatically. With several, every
+    tool call must pass `view`: a filename from this list, or a unique
+    substring of one.
+    """
+    return [str(n) for n in _root().list_views()]
 
 
 @mcp.tool()
@@ -482,7 +479,7 @@ def set_function_signature(
 def run_python(code: str, view: str | None = None, on_main: bool = True) -> str:
     """Execute arbitrary Python inside Binary Ninja and return captured output.
 
-    `bv` is bound to the given view (or the focused tab). `bn` is the
+    `bv` is bound to the given view (or the only open one). `bn` is the
     binaryninja module. `_resolve(name_or_addr)` returns a function. The
     namespace persists across calls. A bare expression returns its repr; use
     print() otherwise. Runs on the UI thread by default; pass `on_main=False`

@@ -31,7 +31,7 @@ returns a function by name or address (exact, then substring, then hex/decimal).
 
 ## MCP tools
 
-Reads: `list_views` (`[{filename, active}]`), `get_binary_status`,
+Reads: `list_views` (`[filename]`), `get_binary_status`,
 `get_entry_points`, `list_methods` (`[{name, address, raw_name}]`),
 `search_functions_by_name`, `list_imports`, `list_exports`, `list_sections`,
 `list_segments`, `list_strings`, `list_strings_filter`, `list_data_items`,
@@ -44,9 +44,12 @@ Mutations (undoable): `rename_function`, `rename_data`, `set_comment`,
 
 Escape hatch: `run_python`, `run_script`.
 
-Every tool takes an optional `view` (a filename from `list_views`); omit it to
-target the focused tab. This surface is a field-for-field superset of the
-legacy HTTP MCP server it replaces.
+Every tool takes an optional `view` (a filename from `list_views`, or a
+unique substring of one). Omitted, it targets the only open view; with
+several open the call fails with the list of candidates. There is no
+server-side "current view", and GUI focus is never consulted — nothing
+outside a call (changing tabs, another client) can retarget it. This surface
+is a field-for-field superset of the legacy HTTP MCP server it replaces.
 
 View discovery hops (`UIContext`, view frames) are Qt and run on the main
 thread via `execute_on_main_thread_and_wait`; `BinaryView` and below are
@@ -83,7 +86,7 @@ import rpyc
 c = rpyc.connect("127.0.0.1", 18812, config={"allow_all_attrs": True})
 print(c.root.list_views())
 print(c.root.execute("hex(bv.start)"))
-bv = c.root.get_view()          # focused tab, as a live proxy
+bv = c.root.get_view()          # only open view (pass a name if several)
 print(len(list(bv.functions)))  # note: proxied iteration is chatty
 ```
 
