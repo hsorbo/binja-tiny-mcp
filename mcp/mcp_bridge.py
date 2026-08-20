@@ -383,6 +383,69 @@ def rename_data(address: str, new_name: str, view: str | None = None) -> str:
 
 
 @mcp.tool()
+def define_user_symbol(
+    address: str,
+    name: str,
+    type: str = "DataSymbol",
+    raw_name: str | None = None,
+    view: str | None = None,
+) -> str:
+    """Define a user symbol at an address, choosing its symbol type.
+
+    `type` is a SymbolType name: DataSymbol (default), FunctionSymbol,
+    ImportAddressSymbol, ImportedFunctionSymbol, ImportedDataSymbol,
+    ExternalSymbol, LibraryFunctionSymbol, SymbolicFunctionSymbol,
+    LocalLabelSymbol. `raw_name` sets the mangled name (defaults to `name`);
+    note the view may then display the raw name rather than `name`, so leave
+    it unset unless you specifically want a mangled form recorded.
+    `rename_data` is the DataSymbol-only shorthand for this.
+
+    A user symbol outranks an auto one at the same address, so this also
+    overrides analysis-assigned names. Returns the symbol now in effect.
+    """
+    return _exec(
+        f"_t = getattr(bn.SymbolType, {type!r}, None)\n"
+        f"if _t is None: raise ValueError('unknown symbol type: ' + {type!r}\n"
+        "    + '; have: ' + ', '.join(t.name for t in bn.SymbolType))\n"
+        f"_sym = bn.Symbol(_t, {_addr(address)}, {name!r}"
+        + (f", raw_name={raw_name!r}" if raw_name is not None else "")
+        + ")\n"
+        "with bv.undoable_transaction():\n"
+        "    bv.define_user_symbol(_sym)\n"
+        f"_now = bv.get_symbol_at({_addr(address)})\n"
+        "print(f'{_now.type.name} {_now.name} at {_now.address:#x}'"
+        f" if _now else 'no symbol at {_addr(address):#x} after define')",
+        view,
+    )
+
+
+@mcp.tool()
+def undefine_auto_symbol(address: str, view: str | None = None) -> str:
+    """Remove the analysis-assigned (auto) symbol at an address.
+
+    Errors if the symbol there is user-defined — that one is removed by
+    defining a different user symbol over it, not by this call. Reports which
+    symbol, if any, is in effect afterwards; analysis may reinstate an auto
+    symbol later.
+    """
+    a = _addr(address)
+    return _exec(
+        f"_sym = bv.get_symbol_at({a})\n"
+        f"if _sym is None: raise ValueError('no symbol at {a:#x}')\n"
+        "if not _sym.auto:\n"
+        "    raise ValueError(f'symbol {_sym.name} at {_sym.address:#x} is "
+        "user-defined, not auto')\n"
+        "_name = _sym.name\n"
+        "with bv.undoable_transaction():\n"
+        "    bv.undefine_auto_symbol(_sym)\n"
+        f"_now = bv.get_symbol_at({a})\n"
+        "print(f'Removed auto symbol {_name}; now: '"
+        " + (f'{_now.type.name} {_now.name}' if _now else 'no symbol'))",
+        view,
+    )
+
+
+@mcp.tool()
 def rename_variable(
     function: str, old_name: str, new_name: str, view: str | None = None
 ) -> str:

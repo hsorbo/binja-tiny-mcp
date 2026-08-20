@@ -42,7 +42,9 @@ a next-index trailer for paging), `get_bytes` (hexdump, ≤4096 bytes),
 `get_xrefs_to` (`{address, code_references, data_references}`), `get_comment`,
 `get_function_comment`.
 
-Mutations (undoable): `rename_function`, `rename_data`, `rename_variable`
+Mutations (undoable): `rename_function`, `rename_data` (DataSymbol
+shorthand for `define_user_symbol`), `define_user_symbol` (any SymbolType),
+`undefine_auto_symbol`, `rename_variable`
 (locals/parameters), `rename_variables` (batch, all-or-nothing),
 `define_function` / `undefine_function`, `set_comment`,
 `set_function_comment`, `patch_bytes`.
