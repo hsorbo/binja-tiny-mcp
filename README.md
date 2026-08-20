@@ -36,10 +36,15 @@ Reads: `list_views` (`[filename]`), `get_binary_status`,
 `search_functions_by_name`, `list_imports`, `list_exports`, `list_sections`,
 `list_segments`, `list_strings`, `list_strings_filter`, `list_data_items`,
 `function_at`, `decompile_function`, `get_il` (hlil/mlil/llil, optional SSA),
+`get_disassembly` (bounded window: instruction index or address + count, with
+a next-index trailer for paging), `get_bytes` (hexdump, ≤4096 bytes),
+`get_symbol_at` / `get_address_by_symbol`,
 `get_xrefs_to` (`{address, code_references, data_references}`), `get_comment`,
 `get_function_comment`.
 
-Mutations (undoable): `rename_function`, `rename_data`, `set_comment`,
+Mutations (undoable): `rename_function`, `rename_data`, `rename_variable`
+(locals/parameters), `rename_variables` (batch, all-or-nothing),
+`define_function` / `undefine_function`, `set_comment`,
 `set_function_comment`, `patch_bytes`.
 
 Escape hatch: `run_python`, `run_script`.
