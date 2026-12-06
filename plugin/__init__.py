@@ -154,6 +154,52 @@ class BinjaService(rpyc.Service if rpyc else object):
         """Return a BinaryView netref: named view, or the only open one."""
         return self._resolve_view(name)
 
+    def exposed_open_file(self, path, timeout=60):
+        """Open ``path`` in a new GUI tab and return its view name.
+
+        The path is resolved on Binary Ninja's side: when it runs in a
+        container, the file must be mounted there. A file that is already open
+        is returned as-is instead of opening a second tab.
+        """
+        import os
+        import time
+
+        path = os.path.abspath(str(path))
+        if not os.path.isfile(path):
+            raise FileNotFoundError(
+                f"{path} does not exist where Binary Ninja runs; "
+                "if it is in a container, mount the file's folder into it"
+            )
+        before = _on_main(_collect_views)
+        for name, data in before.items():
+            if path in (name, data.file.original_filename):
+                return name
+
+        def open_tab():
+            from binaryninjaui import UIContext
+
+            ctx = UIContext.activeContext() or next(iter(UIContext.allContexts()), None)
+            if ctx is None:
+                raise RuntimeError("no Binary Ninja window to open the file in")
+            return ctx.openFilename(path)
+
+        if not _on_main(open_tab):
+            raise RuntimeError(f"Binary Ninja could not open {path}")
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            views = _on_main(_collect_views)
+            for name, data in views.items():
+                if name not in before and path in (name, data.file.original_filename):
+                    return name
+            new = sorted(set(views) - set(before))
+            if len(new) == 1:
+                return new[0]
+            time.sleep(0.25)
+        raise TimeoutError(
+            f"{path} did not appear as a view within {timeout}s; "
+            "a dialog may be waiting in the GUI"
+        )
+
     def _bind_bv(self, view):
         bv = self._resolve_view(view)
         self._ns["bv"] = bv

@@ -25,12 +25,14 @@ Register with an MCP client, e.g. Claude Desktop::
 import json
 import os
 import threading
+import time
 
 import rpyc
 from mcp.server.fastmcp import FastMCP
 
 RPC_HOST = os.environ.get("BINJA_RPC_HOST", "127.0.0.1")
 RPC_PORT = int(os.environ.get("BINJA_RPC_PORT", "18812"))
+RPC_WAIT = float(os.environ.get("BINJA_RPC_WAIT", "60"))
 
 # An LLM will happily print a 50k-function list; cap what we hand back. This is
 # an MCP/transport concern, so it lives here rather than in the plugin.
@@ -51,12 +53,18 @@ def _root():
                 _conn.ping()
             except Exception:
                 _conn = None
-        if _conn is None:
-            _conn = rpyc.connect(
-                RPC_HOST,
-                RPC_PORT,
-                config={"allow_all_attrs": True, "sync_request_timeout": 120},
-            )
+        deadline = time.monotonic() + RPC_WAIT
+        while _conn is None:
+            try:
+                _conn = rpyc.connect(
+                    RPC_HOST,
+                    RPC_PORT,
+                    config={"allow_all_attrs": True, "sync_request_timeout": 120},
+                )
+            except ConnectionRefusedError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.5)
         return _conn.root
 
 
@@ -95,6 +103,19 @@ def list_views() -> list[str]:
     substring of one.
     """
     return [str(n) for n in _root().list_views()]
+
+
+@mcp.tool()
+def open_file(path: str) -> str:
+    """Open a binary or .bndb in Binary Ninja and return its view name.
+
+    Use this when `list_views` doesn't show the file yet. `path` should be
+    absolute; a relative one is resolved against this bridge's working
+    directory. Binary Ninja must be able to see the path, so in a container
+    the folder has to be mounted at the same path. Returns the existing view
+    if the file is already open. Analysis carries on in the background.
+    """
+    return str(_root().open_file(os.path.abspath(os.path.expanduser(path))))
 
 
 @mcp.tool()

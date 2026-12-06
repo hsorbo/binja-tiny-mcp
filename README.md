@@ -49,6 +49,9 @@ shorthand for `define_user_symbol`), `define_user_symbol` (any SymbolType),
 `define_function` / `undefine_function`, `set_comment`,
 `set_function_comment`, `patch_bytes`.
 
+Files: `open_file` (opens a binary or `.bndb` in a new tab and returns its
+view name; the path is resolved where Binary Ninja runs).
+
 Escape hatch: `run_python`, `run_script`.
 
 Every tool takes an optional `view` (a filename from `list_views`, or a
